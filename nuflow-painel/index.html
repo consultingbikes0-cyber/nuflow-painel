@@ -1605,7 +1605,8 @@ function gerarAcoesVendida(b){
     btns.push(`<button class="btn btn-sm btn-amber" onclick="toggleEditarVenda('${id}')">✏️ Editar venda</button>`);
     btns.push(`<button class="btn btn-sm btn-danger" onclick="estornarVenda('${id}')">↩ Estornar</button>`);
   } else {
-    btns.push(`<span style="font-size:11px;color:var(--text3);font-family:Inter,sans-serif">+20d bloqueado</span>`);
+    btns.push(`<button class="btn btn-sm btn-amber" onclick="toggleEditarVenda('${id}')">✏️ Editar venda</button>`);
+    btns.push(`<span style="font-size:11px;color:var(--text3);font-family:Inter,sans-serif">estorno bloqueado (+20d)</span>`);
   }
   // Contrato de venda — sempre disponível
   btns.push(`<button class="btn btn-sm btn-teal" onclick="gerarContratoVenda('${id}')"
@@ -3871,6 +3872,38 @@ window.excluirGasto=async function(id){
 //  • Lucro líquido = receitas − impostos − despesas
 //  • Divisão: Henrique 39% e Nuflow 39% da receita líquida de impostos; o caixa fica com 22% e paga as despesas
 const DRE_REF_ANTIGA={fat:{'total':62969.40,'2026':41170.20,'2025':21799.20},lucro:{'total':59832.00,'2026':38905.89}};
+// Confere cada venda com os repasses automáticos do Financeiro (caixa 22% / Henrique 39% / Nuflow 39%).
+// Vendas até abr/2026 já estão dentro do saldo inicial, por isso não precisam ter repasse.
+const REPASSE_INICIO='2026-05';
+function conferirRepasses(){
+  const nome=b=>esc(`${b.marca||''} ${b.modelo||''}`.trim()||'(sem nome)');
+  const dt=d=>d?new Date(d+'T12:00:00').toLocaleDateString('pt-BR'):'sem data';
+  const reps=finLancamentos.filter(f=>f.tipo==='receita_venda'&&!f.historico);
+  const porBike={};
+  reps.forEach(f=>{(porBike[f.bikeId||'']=porBike[f.bikeId||'']||[]).push(f);});
+  const semRepasse=[],divergente=[],duplicado=[],antigas=[],orfaos=[];
+  bikes.filter(b=>b.vendida).forEach(b=>{
+    const m=dreMesVenda(b);
+    const com=Number(b.comissaoRecebida||0);
+    const esperado=Math.round(com*(1-dreAliq(m||'9999'))*100)/100;
+    const ls=porBike[b._docId]||[];
+    const soma=Math.round(ls.reduce((t,f)=>t+Math.abs(Number(f.valor||0)),0)*100)/100;
+    const info=`${nome(b)} (${dt(b.dataVenda)})`;
+    if(!ls.length){
+      if(com>0&&m>=REPASSE_INICIO)semRepasse.push(`${info}: comissão ${dreFmt(com)}, nenhum repasse lançado`);
+      return;
+    }
+    if(m&&m<REPASSE_INICIO)antigas.push(`${info}: ${dreFmt(soma)} em repasses`);
+    const porSocio={};
+    ls.forEach(f=>{const k=f.socio||'caixa';porSocio[k]=(porSocio[k]||0)+1;});
+    if(Object.values(porSocio).some(n=>n>1))duplicado.push(`${info}: ${ls.length} repasses lançados (o normal são 3)`);
+    else if(Math.abs(soma-esperado)>0.05)divergente.push(`${info}: comissão ${dreFmt(com)} pede ${dreFmt(esperado)} em repasses, mas há ${dreFmt(soma)} (diferença ${dreFmt(soma-esperado)})`);
+  });
+  const vendidasIds=new Set(bikes.filter(b=>b.vendida).map(b=>b._docId));
+  reps.filter(f=>!vendidasIds.has(f.bikeId)).forEach(f=>orfaos.push(`${esc(f.desc||'(sem descrição)')} (${dt(f.data)}): ${dreFmt(Math.abs(Number(f.valor||0)))}`));
+  return {semRepasse,divergente,duplicado,antigas,orfaos,total:reps.length};
+}
+window.conferirRepasses=conferirRepasses;
 const DRE_DESP_INVEST=['investimento','obra','equipamento'];
 function dreAliq(m){return m<'2026-03'?0.04:0.06;}
 function dreMesVenda(b){return String(b.dataVenda||b.mes||'').substring(0,7);}
@@ -4019,6 +4052,14 @@ function renderDRE(){
       const dif=T.com-ref;
       alertas.push(`🔎 Valor que estava fixo no painel antigo: faturamento ${fmtRInt(ref)}${refL?` e “lucro” ${fmtRInt(refL)}`:''}. Comissões calculadas agora: ${fmtRInt(T.com)} (${dif>=0?'+':''}${fmtRInt(dif)}). O “lucro” antigo não descontava as despesas — por isso ficava quase igual ao faturamento.`);
     }
+    const CR=conferirRepasses();
+    const crLista=(tit,itens)=>{if(itens.length)alertas.push(`⚠️ <b>${itens.length}</b> ${tit}<br>${itens.map(i=>'· '+i).join('<br>')}`);};
+    crLista('venda(s) com repasse diferente da comissão — o saldo do caixa e dos sócios está errado nessa diferença:',CR.divergente);
+    crLista('venda(s) com repasse lançado em dobro:',CR.duplicado);
+    crLista('repasse(s) no Financeiro de bike que não está mais como vendida (estornada ou excluída):',CR.orfaos);
+    crLista('venda(s) a partir de mai/2026 com comissão e sem repasse no Financeiro — não entraram nos saldos:',CR.semRepasse);
+    crLista('venda(s) até abr/2026 com repasse lançado — confira, porque esse período já está no saldo inicial:',CR.antigas);
+    if(!(CR.divergente.length+CR.duplicado.length+CR.orfaos.length+CR.semRepasse.length+CR.antigas.length))alertas.push(`✅ Repasses conferidos (histórico todo): ${CR.total} lançamento(s) de repasse batem com as comissões das vendas.`);
     if(!alertas.length)alertas.push('✅ Nenhuma inconsistência encontrada nos dados deste período.');
 
     resumoEl.innerHTML=`
