@@ -1880,7 +1880,8 @@ function renderVendidas(){
           <div class="fg"><label>E-mail comprador</label><input type="email" id="ev-email-${b._docId}" value="${b.compradorEmail||''}"></div>
           <div class="fg"><label>Data da venda</label><input type="date" id="ev-data-${b._docId}" value="${b.dataVenda||''}"></div>
           <div class="fg"><label>Valor de venda (R$)</label><input type="number" id="ev-valor-${b._docId}" value="${b.valorVenda||b.valor||''}"></div>
-          <div class="fg"><label>${isProprio?'Lucro (R$)':'Comissão (R$)'}</label><input type="number" id="ev-com-${b._docId}" value="${b.comissaoRecebida||''}"></div>
+          <div class="fg"><label>${isProprio?'Lucro (R$)':'Comissão (R$)'}</label><input type="number" id="ev-com-${b._docId}" value="${b.comissaoRecebida||''}" ${b.semComissao?'disabled':''}>
+            <label style="display:flex;align-items:center;gap:6px;margin-top:6px;font-size:12px;color:var(--text2);cursor:pointer;text-transform:none;letter-spacing:0"><input type="checkbox" id="ev-semcom-${b._docId}" ${b.semComissao?'checked':''} style="width:auto" onchange="const c=document.getElementById('ev-com-${b._docId}');c.disabled=this.checked;if(this.checked)c.value='';"> Sem comissão (troca pau a pau)</label></div>
           <div class="fg"><label>Canal de venda</label>
             <select id="ev-canal-${b._docId}">
               <option ${b.canalVenda==='Instagram @_nuflow_'?'selected':''}>Instagram @_nuflow_</option>
@@ -2994,7 +2995,8 @@ window.salvarEdicaoVenda=async function(id){
   const g=sid=>{const el=document.getElementById(sid);return el?el.value.trim():'';};
   const dataVenda=g('ev-data-'+id);
   const valorVenda=Number(g('ev-valor-'+id))||0;
-  const comissaoRecebida=Number(g('ev-com-'+id))||0;
+  const semComissao=!!document.getElementById('ev-semcom-'+id)?.checked;
+  const comissaoRecebida=semComissao?0:(Number(g('ev-com-'+id))||0);
   const canalVenda=g('ev-canal-'+id);
   const comprador=g('ev-comp-'+id);
   const compradorCPF=g('ev-cpf-'+id);
@@ -3006,7 +3008,26 @@ window.salvarEdicaoVenda=async function(id){
   setSyncStatus('saving');
   try{
     const composicao=g('ev-composicao-'+id)||'completa';
-    await updateDoc(doc(db,'bikes',id),{dataVenda,valorVenda,comissaoRecebida,canalVenda,comprador,compradorCPF,compradorEmail,diasParaVender,composicao});
+    await updateDoc(doc(db,'bikes',id),{dataVenda,valorVenda,comissaoRecebida,semComissao,canalVenda,comprador,compradorCPF,compradorEmail,diasParaVender,composicao});
+    // Se a comissão mudou, refaz os repasses automáticos desta venda no Financeiro (caixa 22% / Henrique 39% / Nuflow 39%)
+    if(Number(bike?.comissaoRecebida||0)!==comissaoRecebida){
+      try{
+        await loadFinanceiro();
+        const antigos=finLancamentos.filter(f=>f.bikeId===id&&f.tipo==='receita_venda');
+        if(antigos.length){
+          const {addDoc:_addDoc,deleteDoc:_del,doc:_doc}=window.__fsAudit;
+          for(const f of antigos)await _del(_doc(db,'financeiro',f._docId));
+          if(comissaoRecebida>0){
+            const liquido=comissaoRecebida*(1-dreAliq(String(dataVenda||'').substring(0,7)||'9999'));
+            const descBase='Venda: '+((bike?.marca||'').trim()||'Bike')+((bike?.modelo||'').trim()?' '+bike.modelo.trim():'')+' — '+comprador;
+            const base={data:dataVenda,bikeId:id,criadoEm:new Date().toISOString(),tipo:'receita_venda'};
+            for(const [socio,rot,perc] of [['caixa','caixa 22%',0.22],['henrique','Henrique 39%',0.39],['nuflow','Nuflow 39%',0.39]]){
+              await _addDoc(collection(db,'financeiro'),{...base,desc:descBase+' ['+rot+']',valor:Math.round(liquido*perc*100)/100,socio});
+            }
+          }
+        }
+      }catch(ef){console.error(ef);alert('A venda foi salva, mas os repasses no Financeiro não foram ajustados: '+ef.message);}
+    }
     setSyncStatus('ok');
     const msg=document.getElementById('ev-msg-'+id);
     if(msg){msg.style.display='inline';setTimeout(()=>msg.style.display='none',2000);}
@@ -3887,7 +3908,7 @@ function dreCalcular(anoFiltro,incluirCap){
   const vendidas=bikes.filter(b=>b.vendida);
   const vendas=vendidas.filter(b=>dreMesVenda(b)&&noAno(dreMesVenda(b)));
   const semData=vendidas.filter(b=>!dreMesVenda(b));
-  const semComissao=vendas.filter(b=>!Number(b.comissaoRecebida||0));
+  const semComissao=vendas.filter(b=>!b.semComissao&&!Number(b.comissaoRecebida||0));
   const fin=finLancamentos.filter(f=>f.data&&noAno(f.data));
   const semDataFin=finLancamentos.filter(f=>!f.data);
   const capTodas=dreCapVendas();
@@ -4036,7 +4057,7 @@ function renderDRE(){
               <div class="dre-item-sub">${v.dataVenda?new Date(v.dataVenda+'T12:00:00').toLocaleDateString('pt-BR'):'—'} · ${[v.tipo,v.tamanho].filter(Boolean).map(esc).join(' · ')} · ${esc(v.comprador||v.vendedor?.nome||'—')}</div>
             </div>
             <div style="text-align:right">
-              <div style="font-size:13px;font-weight:600;color:${Number(v.comissaoRecebida)?'var(--green)':'var(--amber)'}">${Number(v.comissaoRecebida)?fmtRInt(v.comissaoRecebida):'sem comissão'}</div>
+              <div style="font-size:13px;font-weight:600;color:${Number(v.comissaoRecebida)?'var(--green)':v.semComissao?'var(--text3)':'var(--amber)'}">${Number(v.comissaoRecebida)?fmtRInt(v.comissaoRecebida):v.semComissao?'troca · sem comissão':'sem comissão'}</div>
               <div class="dre-item-sub">venda ${fmtRInt(v.valorVenda||0)}</div>
             </div>
           </div>`).join('')}
@@ -4575,7 +4596,7 @@ function renderQualidadeDados(vv){
   const grupos=[
     ['Sem data de venda','fora do gráfico de receita por mês, das metas e dos saldos',vv.filter(b=>!b.dataVenda)],
     ['Sem valor de venda','fora do ticket médio e do GMV',vv.filter(b=>!(Number(b.valorVenda)>0))],
-    ['Sem comissão registrada','fora da receita por mês, dos saldos e das metas de faturamento',vv.filter(b=>!(Number(b.comissaoRecebida)>0))],
+    ['Sem comissão registrada','fora da receita por mês, dos saldos e das metas de faturamento',vv.filter(b=>!b.semComissao&&!(Number(b.comissaoRecebida)>0))],
     ['Sem tipo','aparecem como "Não informado" em Bikes por tipo',vv.filter(b=>normTipo(b.tipo)==='Não informado')],
     ['Sem tamanho','aparecem como "Não informado" em Tamanhos',vv.filter(b=>normTamanho(b.tamanho)==='Não informado')],
     ['Sem dias para vender','fora de Tempo de venda e do tempo médio',vv.filter(b=>b.historico||b.diasParaVender==null)],
