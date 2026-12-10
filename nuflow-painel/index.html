@@ -1763,7 +1763,7 @@ function renderVendidas(){
       <!-- Topo clicável para expandir -->
       <div class="bike-top" style="cursor:pointer" onclick="toggleDetalheVenda('${b._docId}')">
         <div>
-          <div class="bike-name">${b.marca} ${b.modelo} <span style="font-weight:400;color:var(--text3)">${b.versao||''}</span>${compBadge(b)}${b.troca?'<span class="badge badge-check" style="margin-left:6px;vertical-align:middle">🔁 Com troca</span>':''}</div>
+          <div class="bike-name">${b.marca} ${b.modelo} <span style="font-weight:400;color:var(--text3)">${b.versao||''}</span>${compBadge(b)}${b.origemVenda?`<span class="badge badge-check" style="margin-left:6px;vertical-align:middle">${b.origemVenda==='sense'?'Sense':'Nuflow Brasil'}</span>`:''}${b.troca?'<span class="badge badge-check" style="margin-left:6px;vertical-align:middle">🔁 Com troca</span>':''}</div>
           <div class="bike-sub-info">${[b.tipo,b.tamanho,b.dataVenda?new Date(b.dataVenda+'T12:00:00').toLocaleDateString('pt-BR'):''].filter(Boolean).join(' · ')}</div>
         </div>
         <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
@@ -3037,8 +3037,21 @@ window.salvarEdicaoVenda=async function(id){
 };
 
 window.estornarVenda=async function(id){
-  if(!confirm('Estornar esta venda?\nA bike voltará para o estoque e os lançamentos financeiros serão removidos.'))return;
   const vendaB=bikes.find(b=>b._docId===id);
+  if(vendaB?.origemVenda&&vendaB.captacaoId){
+    const aba=vendaB.origemVenda==='sense'?'Sense':'Captação (Nuflow Brasil)';
+    if(!confirm('Estornar esta venda?\nEla sai da aba Vendidas, os repasses no Financeiro são removidos e a bike volta como "Aprovado" na aba '+aba+'.'))return;
+    setSyncStatus('saving');
+    try{
+      const {deleteDoc:_del,doc:_doc}=window.__fsAudit;
+      for(const f of finLancamentos.filter(f=>f.bikeId===id&&f.tipo==='receita_venda'))await _del(_doc(db,'financeiro',f._docId));
+      await deleteDoc(doc(db,'bikes',id));
+      await loadData();
+      if(window.capReverterVenda)await window.capReverterVenda(vendaB.captacaoId,aba);
+    }catch(e){console.error(e);setSyncStatus('error');alert('Erro ao estornar.\n'+e.message);}
+    return;
+  }
+  if(!confirm('Estornar esta venda?\nA bike voltará para o estoque e os lançamentos financeiros serão removidos.'))return;
   const bikeTroca=vendaB?.troca?.bikeId?bikes.find(b=>b._docId===vendaB.troca.bikeId):null;
   const removerTroca=bikeTroca&&!bikeTroca.vendida&&confirm('Essa venda teve troca: '+[bikeTroca.marca,bikeTroca.modelo].filter(Boolean).join(' ')+' entrou no estoque.\nRemover também essa bike do estoque?');
   setSyncStatus('saving');
@@ -3904,6 +3917,58 @@ function conferirRepasses(){
   return {semRepasse,divergente,duplicado,antigas,orfaos,total:reps.length};
 }
 window.conferirRepasses=conferirRepasses;
+window.dreAliqPub=dreAliq;
+// Venda da aba Vendidas ligada a um envio da Captação / Sense (mesma bike, registro único da venda)
+window.nfVendaDaCaptacao=id=>bikes.find(b=>b.vendida&&b.captacaoId===String(id))||null;
+// Registra na aba Vendidas uma venda feita pela Captação (Nuflow Brasil) ou pela Sense, com os mesmos
+// campos e os mesmos repasses no Financeiro (caixa 22% / Henrique 39% / Nuflow 39%) das vendas da Nuflow BH.
+window.capRegistrarVendaBH=async function(sub,c,dataVenda,valorVenda,comissaoRecebida){
+  const sid=String(sub.id);
+  if(bikes.some(b=>b.vendida&&b.captacaoId===sid))throw new Error('esta bike já tem venda registrada na aba Vendidas');
+  const sense=sub.origem==='sense';
+  const dEnt=new Date(sub.aprovado_em||sub.criado_em||Date.now());
+  const dataEntrada=isNaN(dEnt)?dataVenda:dEnt.getFullYear()+'-'+String(dEnt.getMonth()+1).padStart(2,'0')+'-'+String(dEnt.getDate()).padStart(2,'0');
+  const preco=Number(sub.preco_venda||sub.preco_pedido||0);
+  const venda={
+    vendida:true,dataVenda,valorVenda,comissaoRecebida,canalVenda:c.canal||'',
+    comprador:c.nome||'',compradorCPF:c.cpf||'',compradorRG:c.rg||'',compradorEmail:c.email||'',compradorTel:c.tel||'',
+    compradorEnd:c.end||'',compradorCidade:c.cidade||'',compradorEstado:c.estado||'',compradorCEP:c.cep||'',
+    valorSinal:Number(c.sinal||0),formaPagamento:c.pagamento||'',obsContrato:c.obs||'',
+    diasParaVender:Math.max(0,Math.floor((new Date(dataVenda+'T12:00:00')-new Date(dataEntrada+'T12:00:00'))/86400000)),
+    origemVenda:sense?'sense':'captacao'
+  };
+  setSyncStatus('saving');
+  try{
+    let id;
+    const jaNoEstoque=bikes.find(b=>!b.vendida&&b.captacaoId===sid); // bike que já tinha sido migrada para o Estoque
+    if(jaNoEstoque){id=jaNoEstoque._docId;await updateDoc(doc(db,'bikes',id),venda);}
+    else{
+      const nova=await addDoc(bikesCol,{
+        marca:(sub.marca||'').trim(),modelo:(sub.modelo||'').trim(),versao:(sub.versao||'').trim(),tipo:(sub.tipo||'').trim(),
+        tamanho:(sub.tamanho||'').trim(),ano:sub.ano?String(sub.ano):'',cor:sub.cor||'',serie:'',
+        valor:preco||valorVenda,precoEst:preco||valorVenda,aquisicao:'consignado',dataEntrada,
+        vendedor:sense?{nome:'Sense Bike',tel:'',email:'',cpf:'',cidade:'',estado:''}
+          :{nome:(sub.nome||'').trim(),tel:(sub.whatsapp||'').trim(),email:'',cpf:'',cidade:(sub.cidade||'').trim(),estado:(sub.estado||'').trim()},
+        captacaoId:sid,codigoSense:sense?(sub.codigo_externo||''):'',criadoEm:new Date().toISOString(),...venda
+      });
+      id=nova.id;
+    }
+    // Repasses automáticos — mesma divisão de toda venda
+    if(comissaoRecebida>0){
+      try{
+        const {addDoc:_addDoc}=window.__fsAudit;
+        const liquido=comissaoRecebida*(1-dreAliq(String(dataVenda||'').substring(0,7)||'9999'));
+        const descBase='Venda: '+((sub.marca||'').trim()||'Bike')+((sub.modelo||'').trim()?' '+sub.modelo.trim():'')+' — '+(c.nome||'comprador não informado')+(sense?' (Sense)':' (Nuflow Brasil)');
+        const base={data:dataVenda,bikeId:id,criadoEm:new Date().toISOString(),tipo:'receita_venda'};
+        for(const [socio,rot,perc] of [['caixa','caixa 22%',0.22],['henrique','Henrique 39%',0.39],['nuflow','Nuflow 39%',0.39]]){
+          await _addDoc(collection(db,'financeiro'),{...base,desc:descBase+' ['+rot+']',valor:Math.round(liquido*perc*100)/100,socio});
+        }
+      }catch(ef){console.error(ef);alert('A venda foi registrada, mas os repasses no Financeiro não foram lançados: '+ef.message+'\nO DRE vai apontar essa venda como "sem repasse".');}
+    }
+    await loadData();
+    return id;
+  }catch(e){setSyncStatus('error');throw e;}
+};
 const DRE_DESP_INVEST=['investimento','obra','equipamento'];
 function dreAliq(m){return m<'2026-03'?0.04:0.06;}
 function dreMesVenda(b){return String(b.dataVenda||b.mes||'').substring(0,7);}
@@ -3926,7 +3991,7 @@ function dreCapVendas(){
   // Vendas da Captação (Nuflow Brasil) e da Sense, que ficam no Supabase e não na aba Vendidas
   const lista=Array.isArray(window.capData)?window.capData:[];
   const fn=typeof window.capReceitaVendaPub==='function'?window.capReceitaVendaPub:null;
-  return lista.filter(b=>b.status==='vendido').map(b=>({
+  return lista.filter(b=>b.status==='vendido'&&!bikes.some(x=>x.vendida&&x.captacaoId===String(b.id))).map(b=>({
     mes:String(b.vendido_em||b.atualizado_em||b.criado_em||'').substring(0,7),
     data:String(b.vendido_em||b.atualizado_em||b.criado_em||'').substring(0,10),
     origem:b.origem==='sense'?'Sense':'Captação',
@@ -6900,7 +6965,7 @@ function drawCapLista(root) {
       h += '<div style="text-align:right"><div style="font-size:10px;color:var(--text3)">comissão</div><div style="font-size:12px;color:var(--teal);font-weight:600">'+com+'</div></div>';
       h += '<div style="font-size:15px;font-weight:600;color:var(--green)">'+preco+'</div>';
       h += '</div></div>';
-      if (b.status==='vendido') { var _c=capComprador(b); if(_c&&!(_c.nome||_c.cpf||_c.tel||_c.email))_c=null; h += '<div style="font-size:12px;margin-top:8px;color:'+(_c?'var(--purple)':'var(--amber)')+'">'+(_c?'🤝 Comprador: '+capEsc(_c.nome||_c.cpf||_c.tel||_c.email)+(_c.cidade?' · '+capEsc(_c.cidade)+(_c.estado?'-'+capEsc(_c.estado):''):''):'⚠️ Comprador não informado')+'</div>'; }
+      if (b.status==='vendido') { var _n=capNomeComprador(b); h += '<div style="font-size:12px;margin-top:8px;color:'+(_n?'var(--purple)':'var(--amber)')+'">'+(_n?'🤝 Comprador: '+capEsc(_n):'⚠️ Comprador não informado')+(capVendaBH(b)?' · <span style="color:var(--text3)">na aba Vendidas</span>':'')+'</div>'; }
       if (b.status==='em_revisao') { var _m=capMotivos(b); h += '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">'+_m.map(function(m){return '<span class="badge" style="background:var(--amber-dim);color:var(--amber)">🔁 '+capEsc(capMotivoLabel(m))+'</span>';}).join('')+'</div>'; }
       h += '</div>';
     });
@@ -7256,7 +7321,45 @@ function capDataVenda(b) {
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
 // Valor pelo qual a bike foi vendida (o informado na venda; sem ele, o preço do site)
-function capValorVenda(b) { var c = capComprador(b); var v = c ? Number(c.valor_venda || 0) : 0; return v || capPrecoSite(b); }
+// Registro da venda na aba Vendidas (quando existe, é ele que vale para valor, comissão e comprador)
+function capVendaBH(b) { return (b && window.nfVendaDaCaptacao) ? window.nfVendaDaCaptacao(b.id) : null; }
+function capValorVenda(b) {
+  var v = capVendaBH(b); if (v && Number(v.valorVenda || 0)) return Number(v.valorVenda);
+  var c = capComprador(b); var n = c ? Number(c.valor_venda || 0) : 0; return n || capPrecoSite(b);
+}
+function capNomeComprador(b) {
+  var v = capVendaBH(b); if (v && v.comprador) return v.comprador;
+  var c = capComprador(b); return c ? (c.nome || c.cpf || c.tel || c.email || '') : '';
+}
+function capIrParaVendida(docId) {
+  if (window.setFiltroMesVendidas) window.setFiltroMesVendidas('');
+  switchTab('vendidas');
+  setTimeout(function(){
+    var d = document.getElementById('detalhe-venda-' + docId);
+    if (d && d.style.display !== 'block' && window.toggleDetalheVenda) window.toggleDetalheVenda(docId);
+    if (d && d.parentElement && d.parentElement.scrollIntoView) d.parentElement.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, 150);
+}
+// Chamado pelo estorno na aba Vendidas: a bike volta a ficar à venda na aba de origem
+async function capReverterVenda(id, aba) {
+  try {
+    try { await capSalvar(id, { status: 'aprovado', vendido_em: null, comprador: null }); }
+    catch (e) { await capSalvar(id, { status: 'aprovado', vendido_em: null }); }
+    capAtualizarContadores();
+    var b = capBike(id);
+    alert('Venda estornada. A bike voltou como "Aprovado" na aba ' + aba + '.' + (b && b.loja_produto_id ? '\nPara ela voltar ao ar no site, abra a bike e use "🔄 Atualizar na loja".' : ''));
+  } catch (e) { alert('A venda foi estornada, mas a bike continua como "Vendida" na aba ' + aba + ': ' + e.message + '\nAbra a bike lá e ajuste o status.'); }
+}
+window.capReverterVenda = capReverterVenda;
+// Divisão da comissão: imposto do mês, depois caixa 22% / Henrique 39% / Nuflow 39% (igual em toda venda)
+function capDivisaoHtml(b, com, dataISO) {
+  if (!com || !window.dreAliqPub) return '';
+  var aliq = window.dreAliqPub(String(dataISO || capDataVenda(b)).substring(0, 7)), imp = com * aliq, liq = com - imp;
+  var item = function(r, v, cor){ return '<span>' + r + ' <b style="color:' + cor + '">' + capFmtR(v) + '</b></span>'; };
+  return '<div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12.5px;color:var(--text2);margin-top:12px;padding:10px 12px;background:var(--bg3);border-radius:var(--radius-sm)">' +
+    item('Imposto ' + Math.round(aliq * 100) + '%', imp, 'var(--amber)') + item('Caixa 22%', liq * 0.22, 'var(--text)') +
+    item('Henrique 39%', liq * 0.39, 'var(--purple)') + item('Nuflow 39%', liq * 0.39, 'var(--teal)') + '</div>';
+}
 // Comissão padrão para um valor: Sense = % configurado na Análise; Captação = regra de comissão do vendedor
 function capComissaoPadrao(b, valor) {
   if (!valor) return 0;
@@ -7286,6 +7389,24 @@ function capAbrirVenda() {
   capVendaPrevia();
 }
 function drawCapComprador(b) {
+  var v = capVendaBH(b);
+  if (v) {
+    var comV = Number(v.comissaoRecebida || 0);
+    return capCard('Venda e comprador', '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px">' +
+      capInfo('Valor de venda', v.valorVenda ? capFmtR(v.valorVenda) : '—', 'font-size:18px;font-weight:600;color:var(--green)') +
+      capInfo('Comissão Nuflow', comV ? capFmtR(comV) : '—', 'color:var(--teal)') +
+      capInfo('Data da venda', v.dataVenda ? new Date(v.dataVenda + 'T12:00:00').toLocaleDateString('pt-BR') : '—') +
+      (v.valorSinal ? capInfo('Sinal', capFmtR(v.valorSinal)) : '') +
+      (v.formaPagamento ? capInfo('Forma de pagamento', capEsc(v.formaPagamento)) : '') +
+      (v.canalVenda ? capInfo('Canal de venda', capEsc(v.canalVenda)) : '') + '</div>' + capDivisaoHtml(b, comV, v.dataVenda) +
+      '<div style="border-top:1px solid var(--border);margin:14px 0"></div>' +
+      '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px">' +
+      capInfo('Comprador', capEsc(v.comprador) || '—') + capInfo('CPF / CNPJ', capEsc(v.compradorCPF) || '—') +
+      capInfo('WhatsApp', capEsc(v.compradorTel) || '—') + capInfo('E-mail', capEsc(v.compradorEmail) || '—') +
+      capInfo('Cidade', v.compradorCidade ? capEsc(v.compradorCidade) + (v.compradorEstado ? ' - ' + capEsc(v.compradorEstado) : '') : '—') + '</div>' +
+      '<div style="font-size:12px;color:var(--text3);margin-top:12px">✅ Venda registrada na aba Vendidas, com os repasses lançados no Financeiro. Para alterar valor, comissão ou comprador, edite por lá.</div>',
+      '<button class="btn btn-sm btn-primary" onclick="capIrParaVendida(\x27' + capEsc(v._docId) + '\x27)">✏️ Editar na aba Vendidas</button>');
+  }
   var c = capComprador(b);
   var botao = '<button class="btn btn-sm btn-primary" onclick="capAbrirVenda()">' + (c ? '✏️ Editar venda' : '➕ Informar comprador e venda') + '</button>';
   var data = b.vendido_em ? new Date(b.vendido_em).toLocaleDateString('pt-BR') : '—';
@@ -7296,7 +7417,8 @@ function drawCapComprador(b) {
     capInfo('Data da venda', data) +
     (c && c.sinal ? capInfo('Sinal', capFmtR(c.sinal)) : '') +
     (c && c.pagamento ? capInfo('Forma de pagamento', capEsc(c.pagamento)) : '') +
-    (c && c.canal ? capInfo('Canal de venda', capEsc(c.canal)) : '') + '</div>';
+    (c && c.canal ? capInfo('Canal de venda', capEsc(c.canal)) : '') + '</div>' +
+    '<div style="font-size:12px;color:var(--text3);margin-top:12px">Venda anterior à integração com a aba Vendidas: o repasse dela já foi feito e não é lançado de novo.</div>';
   if (!c) return capCard('Venda e comprador', venda + '<div style="font-size:13px;color:var(--amber);margin-top:12px">⚠️ Venda registrada sem os dados do comprador.</div>', botao);
   var temPessoa = c.nome || c.cpf || c.tel || c.email;
   return capCard('Venda e comprador', venda +
@@ -7320,7 +7442,7 @@ function drawCapVenda(b) {
   };
   var h = '<div id="cap-venda" style="background:var(--bg2);border:1px solid var(--purple);border-radius:var(--radius);padding:1.25rem;margin-bottom:1.25rem">';
   h += '<div style="font-size:11px;color:var(--purple);text-transform:uppercase;letter-spacing:.08em;font-family:Inter,sans-serif;margin-bottom:.35rem">' + (jaVendida ? 'Editar informações da venda' : 'Registrar venda') + '</div>';
-  h += '<div style="font-size:12px;color:var(--text3);margin-bottom:1rem">' + (jaVendida ? 'Preencha o que tiver; dá para completar depois.' : 'A bike vira "Vendida" e sai do ar na loja. Dá para completar os dados depois.') + ' O comprador também entra na aba Clientes.</div>';
+  h += '<div style="font-size:12px;color:var(--text3);margin-bottom:1rem">' + (jaVendida ? 'Venda anterior à integração: estes dados ficam só nesta aba e não geram novo repasse.' : 'A bike sai do ar na loja, a venda entra na aba Vendidas e a comissão é repassada no Financeiro (imposto, caixa 22%, Henrique 39%, Nuflow 39%).') + ' O comprador também entra na aba Clientes.</div>';
   h += '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px">';
   h += campo('Nome do comprador', 'nome', c.nome, 'placeholder="Nome completo"');
   h += campo('CPF / CNPJ', 'cpf', c.cpf, 'placeholder="000.000.000-00" oninput="if(window.maskCPF&&this.value.replace(/\\D/g,\x27\x27).length<=11)maskCPF(this)"');
@@ -7349,37 +7471,55 @@ async function capSalvarVenda(id) {
   var b = capBike(id); if (!b) return;
   var ler = function(k){ var el = document.getElementById('cap-vd-' + k); return el ? el.value.trim() : ''; };
   var msg = document.getElementById('cap-vd-msg'), btn = document.getElementById('cap-vd-btn');
+  var erro = function(t){ if (btn) btn.disabled = false; if (msg) { msg.style.color = 'var(--red)'; msg.textContent = t; } };
   var c = { nome: ler('nome'), cpf: ler('cpf'), rg: ler('rg'), tel: ler('tel'), email: ler('email').toLowerCase(), cep: ler('cep'), end: ler('end'), cidade: ler('cidade'), estado: ler('estado'),
     valor_venda: capNum(ler('valor')), sinal: capNum(ler('sinal')), comissao: capNum(ler('comissao')), pagamento: ler('pagamento'), canal: ler('canal'), obs: ler('obs') };
-  if (ler('valor') && !(c.valor_venda > 0)) { if (msg) msg.textContent = 'Valor de venda inválido.'; return; }
-  if (ler('comissao') && (c.comissao === null || c.comissao < 0)) { if (msg) msg.textContent = 'Comissão inválida.'; return; }
+  if (ler('valor') && !(c.valor_venda > 0)) return erro('Valor de venda inválido.');
+  if (ler('comissao') && (c.comissao === null || c.comissao < 0)) return erro('Comissão inválida.');
   var data = ler('data') || capDataVenda(b);
   var temComprador = !!(c.nome || c.cpf || c.tel || c.email);
   var jaVendida = b.status === 'vendido';
-  if (!jaVendida && !temComprador && !confirm('Registrar a venda SEM os dados do comprador?\nVocê pode informar depois, abrindo a bike em "Vendidos".')) return;
-  var campos = { comprador: c }; // comprador + dados da venda (valor, comissão, sinal, pagamento, canal)
-  if (!jaVendida) campos.status = 'vendido';
-  // meio-dia local: evita a data "voltar um dia" por causa do fuso
-  if (!jaVendida || data !== capDataVenda(b)) campos.vendido_em = new Date(data + 'T12:00:00').toISOString();
+  var valor = c.valor_venda || capPrecoSite(b);
+  var comissao = c.comissao != null ? c.comissao : Math.round(capComissaoPadrao(b, valor) * 100) / 100;
+  if (!jaVendida) {
+    if (!valor) return erro('Informe o valor de venda.');
+    if (!temComprador && !confirm('Registrar a venda SEM os dados do comprador?')) return;
+    if (!comissao && !confirm('Esta venda está SEM comissão' + (b.origem === 'sense' && capSensePct == null ? ' (o % da Sense não está definido na Análise)' : '') + '.\nNenhum repasse será lançado no Financeiro. Registrar assim mesmo?')) return;
+  }
+  var semColuna = function(e){ return /comprador/i.test(e.message || '') && /column|coluna|schema/i.test(e.message || ''); };
   var antes = capComprador(b) || {};
   var chave = function(x){ return [x.cpf, x.email, x.tel, x.nome].map(function(v){ return String(v || '').trim().toLowerCase(); }).join('|'); };
   var tinhaNaLoja = !!b.loja_produto_id;
   if (btn) btn.disabled = true;
   if (msg) { msg.style.color = 'var(--text2)'; msg.textContent = 'Salvando...'; }
-  try {
-    await capSalvar(id, campos);
-  } catch (e) {
-    if (btn) btn.disabled = false;
-    var semColuna = /comprador/i.test(e.message || '') && /column|coluna|schema/i.test(e.message || '');
-    if (msg) { msg.style.color = 'var(--red)'; msg.textContent = semColuna ? 'Falta criar o campo do comprador no Supabase (rodar o arquivo sql/8_supabase_comprador.sql uma vez).' : 'Não foi possível salvar: ' + e.message; }
-    return;
+
+  if (jaVendida) {
+    // Venda antiga (anterior à integração com a aba Vendidas): só guarda os dados nesta aba
+    var campos = { comprador: c };
+    if (data !== capDataVenda(b)) campos.vendido_em = new Date(data + 'T12:00:00').toISOString();
+    try { await capSalvar(id, campos); }
+    catch (e) { return erro(semColuna(e) ? 'Falta criar o campo do comprador no Supabase (rodar o arquivo sql/8_supabase_comprador.sql uma vez).' : 'Não foi possível salvar: ' + e.message); }
+  } else {
+    // Venda nova: 1) marca como vendida aqui; 2) registra na aba Vendidas com os repasses no Financeiro
+    var anterior = { status: b.status, vendido_em: b.vendido_em || null };
+    var venda = { status: 'vendido', vendido_em: new Date(data + 'T12:00:00').toISOString() }; // meio-dia: a data não "volta um dia" pelo fuso
+    try {
+      try { await capSalvar(id, Object.assign({ comprador: c }, venda)); }
+      catch (e) { if (!semColuna(e)) throw e; await capSalvar(id, venda); } // sem o campo no Supabase, os dados ficam só na aba Vendidas
+    } catch (e) { return erro('Não foi possível salvar: ' + e.message); }
+    try {
+      if (!window.capRegistrarVendaBH) throw new Error('painel ainda carregando, tente de novo');
+      await window.capRegistrarVendaBH(b, c, data, valor, comissao);
+    } catch (e) {
+      try { await capSalvar(id, anterior); } catch (e2) {}
+      return erro('A venda NÃO foi registrada (a bike continua à venda): ' + e.message);
+    }
   }
-  // Cadastro de clientes (Firebase): só quando o comprador é novo ou mudou, para não repetir o histórico
+  // Cadastro de clientes: só quando o comprador é novo ou mudou, para não repetir o histórico
   if (temComprador && chave(c) !== chave(antes) && typeof salvarCliente === 'function') {
     try {
-      await salvarCliente('comprador', { nome: c.nome, cpf: c.cpf, tel: c.tel, email: c.email, cidade: c.cidade, estado: c.estado,
-        rg: c.rg, cep: c.cep, end: c.end,
-        marca: b.marca || '', modelo: [b.modelo, b.ano].filter(Boolean).join(' '), valorVenda: c.valor_venda || capPrecoSite(b), dataVenda: data, bikeId: 'cap-' + b.id });
+      await salvarCliente('comprador', { nome: c.nome, cpf: c.cpf, tel: c.tel, email: c.email, cidade: c.cidade, estado: c.estado, rg: c.rg, cep: c.cep, end: c.end,
+        marca: b.marca || '', modelo: [b.modelo, b.ano].filter(Boolean).join(' '), valorVenda: valor, dataVenda: data, bikeId: 'cap-' + b.id });
     } catch (e) { console.warn('[capSalvarVenda] cliente não gravado:', e); }
   }
   capVendaAberta = false; capDetalhe = id;
@@ -7387,7 +7527,6 @@ async function capSalvarVenda(id) {
   drawCap();
   if (!jaVendida && tinhaNaLoja) await capDesativarLoja(id, true);
 }
-
 
 function capFecharDetalhe() { capDetalhe = null; capEditando = false; capRevisaoAberta = false; capVendaAberta = false; drawCap(); }
 
@@ -8083,6 +8222,7 @@ function capInicioPeriodo(p) {
 }
 function capNoPeriodo(d, ini) { return d && new Date(d) >= ini; }
 function capReceitaVenda(b) {
+  var v = capVendaBH(b); if (v) return Number(v.comissaoRecebida || 0);
   var c = capComprador(b);
   if (c && c.comissao != null && c.comissao !== '' && isFinite(Number(c.comissao))) return Number(c.comissao); // comissão informada na venda
   return capComissaoPadrao(b, capValorVenda(b));
