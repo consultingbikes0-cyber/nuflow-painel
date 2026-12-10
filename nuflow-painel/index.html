@@ -3931,7 +3931,7 @@ function dreCapVendas(){
     data:String(b.vendido_em||b.atualizado_em||b.criado_em||'').substring(0,10),
     origem:b.origem==='sense'?'Sense':'Captação',
     titulo:[b.marca,b.modelo,b.ano].filter(Boolean).join(' '),
-    preco:Number(b.preco_venda||b.preco_pedido||0),
+    preco:typeof window.capValorVendaPub==='function'?Number(window.capValorVendaPub(b)||0):Number(b.preco_venda||b.preco_pedido||0),
     receita:fn?Number(fn(b)||0):0
   })).filter(v=>v.mes);
 }
@@ -6884,7 +6884,7 @@ function drawCapLista(root) {
       var dias=capDias(b.criado_em);
       var diasLbl=dias===0?'hoje':dias+'d atrás';
       var diasCor=dias>30?'var(--amber)':'var(--text3)';
-      h += '<div class="bike-card" style="cursor:pointer;border-left:3px solid '+cor+'" onclick="capDetalhe=\x27'+b.id+'\x27;drawCap()">';
+      h += '<div class="bike-card" style="cursor:pointer;border-left:3px solid '+cor+'" onclick="capDetalhe=\x27'+b.id+'\x27;capVendaAberta=false;drawCap()">';
       h += '<div class="bike-top"><div>';
       h += '<div class="bike-name">'+(capEsc(b.marca)||'')+' '+(capEsc(b.modelo)||'')+' '+(capEsc(b.ano)||'')+'</div>';
       if (b.origem === 'sense') h += '<div class="bike-sub-info">Sense · cód. '+capEsc(b.codigo_externo)+' · '+[capEsc(b.cor), capEsc(b.tamanho), capEsc(b.condicao_origem)].filter(Boolean).join(' · ')+(capFotos(b).length ? '' : ' · 📷 sem fotos')+'</div>';
@@ -6900,6 +6900,7 @@ function drawCapLista(root) {
       h += '<div style="text-align:right"><div style="font-size:10px;color:var(--text3)">comissão</div><div style="font-size:12px;color:var(--teal);font-weight:600">'+com+'</div></div>';
       h += '<div style="font-size:15px;font-weight:600;color:var(--green)">'+preco+'</div>';
       h += '</div></div>';
+      if (b.status==='vendido') { var _c=capComprador(b); if(_c&&!(_c.nome||_c.cpf||_c.tel||_c.email))_c=null; h += '<div style="font-size:12px;margin-top:8px;color:'+(_c?'var(--purple)':'var(--amber)')+'">'+(_c?'🤝 Comprador: '+capEsc(_c.nome||_c.cpf||_c.tel||_c.email)+(_c.cidade?' · '+capEsc(_c.cidade)+(_c.estado?'-'+capEsc(_c.estado):''):''):'⚠️ Comprador não informado')+'</div>'; }
       if (b.status==='em_revisao') { var _m=capMotivos(b); h += '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">'+_m.map(function(m){return '<span class="badge" style="background:var(--amber-dim);color:var(--amber)">🔁 '+capEsc(capMotivoLabel(m))+'</span>';}).join('')+'</div>'; }
       h += '</div>';
     });
@@ -6912,6 +6913,7 @@ function drawCapLista(root) {
 var capEditando = false;      // true = formulário de edição aberto
 var capEditFotos = [];        // cópia de trabalho das fotos durante a edição
 var capRevisaoAberta = false; // true = painel "Pedir revisão" aberto
+var capVendaAberta = false;   // true = painel "Registrar venda / comprador" aberto
 
 var CAP_MOTIVOS = [
   ['fotos', 'Fotos'],
@@ -7205,6 +7207,10 @@ function drawCapDetalhe(b) {
   h += capCard('Descrição do anúncio', '<iframe sandbox="" title="Prévia da descrição" style="width:100%;height:560px;border:0;background:white;border-radius:8px" srcdoc="' + capEsc(desc) + '"></iframe>',
     '<button class="btn btn-sm btn-teal" onclick="capCopyDesc(this)">📋 Copiar HTML</button>');
 
+  // Comprador (bikes vendidas) e painel de venda
+  if (capVendaAberta) h += drawCapVenda(b);
+  else if (b.status === 'vendido') h += drawCapComprador(b);
+
   // Painel "Pedir revisão"
   if (capRevisaoAberta) h += drawCapRevisao(b);
 
@@ -7216,7 +7222,7 @@ function drawCapDetalhe(b) {
   if (st === 'novo' || st === 'em_analise' || st === 'em_revisao') h += '<button class="btn btn-sm btn-amber" onclick="capRevisaoAberta=!capRevisaoAberta;drawCap()">🔁 ' + (st === 'em_revisao' ? 'Editar pendências' : 'Pedir revisão') + '</button>';
   if (st === 'novo' || st === 'em_analise' || st === 'em_revisao') h += '<button class="btn btn-sm" style="color:var(--green);border-color:var(--green-dim)" onclick="capMudarStatus(\x27' + bid + '\x27,\x27aprovado\x27)">✅ Aprovar</button>';
   if (st === 'novo' || st === 'em_analise' || st === 'em_revisao' || st === 'aprovado') h += '<button class="btn btn-sm btn-danger" onclick="capMudarStatus(\x27' + bid + '\x27,\x27reprovado\x27)">❌ Reprovar</button>';
-  if (st === 'aprovado') h += '<button class="btn btn-sm" style="color:var(--purple);border-color:var(--purple-dim)" onclick="capMudarStatus(\x27' + bid + '\x27,\x27vendido\x27)">💰 Vendida</button>';
+  if (st === 'aprovado') h += '<button class="btn btn-sm" style="color:var(--purple);border-color:var(--purple-dim)" onclick="capAbrirVenda()">💰 Vendida</button>';
   if (st === 'aprovado') h += '<button class="btn btn-sm btn-teal" onclick="capPublicarLoja(\x27' + bid + '\x27,false)">' + (b.loja_produto_id ? '🔄 Atualizar na loja' : '🛒 Publicar na loja') + '</button>';
   if (st !== 'aprovado' && b.loja_produto_id) h += '<button class="btn btn-sm" onclick="capDesativarLoja(\x27' + bid + '\x27,false)">🚫 Tirar da loja</button>';
   if (!b.loja_produto_id && st !== 'vendido' && st !== 'reprovado') h += '<button class="btn btn-sm" onclick="capVincularLoja(\x27' + bid + '\x27)">🔗 Já está na loja? Vincular</button>';
@@ -7235,7 +7241,155 @@ function drawCapDetalhe(b) {
   return h;
 }
 
-function capFecharDetalhe() { capDetalhe = null; capEditando = false; capRevisaoAberta = false; drawCap(); }
+// ---------- Venda e comprador (Captação e Sense) ----------
+// Os dados do comprador ficam na coluna "comprador" (jsonb) da tabela submissoes — ver sql/8_supabase_comprador.sql
+var CAP_UFS = ['AC','AL','AP','AM','BA','CE','DF','ES','GO','MA','MT','MS','MG','PA','PB','PR','PE','PI','RJ','RN','RS','RO','RR','SC','SP','SE','TO'];
+function capComprador(b) {
+  var c = b && b.comprador;
+  if (typeof c === 'string') { try { c = JSON.parse(c); } catch (e) { c = null; } }
+  if (!c || typeof c !== 'object') return null;
+  return c;
+}
+function capDataVenda(b) {
+  var d = b && b.vendido_em ? new Date(b.vendido_em) : new Date();
+  if (isNaN(d)) d = new Date();
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+// Valor pelo qual a bike foi vendida (o informado na venda; sem ele, o preço do site)
+function capValorVenda(b) { var c = capComprador(b); var v = c ? Number(c.valor_venda || 0) : 0; return v || capPrecoSite(b); }
+// Comissão padrão para um valor: Sense = % configurado na Análise; Captação = regra de comissão do vendedor
+function capComissaoPadrao(b, valor) {
+  if (!valor) return 0;
+  if (b.origem === 'sense') return capSensePct != null ? valor * capSensePct / 100 : 0;
+  return capCalcCom(valor);
+}
+function capVendaPrevia() {
+  var b = capBike(capDetalhe), el = document.getElementById('cap-vd-com-previa'), cm = document.getElementById('cap-vd-comissao'), vl = document.getElementById('cap-vd-valor');
+  if (!b || !cm || !vl) return;
+  var valor = capNum(vl.value) || capPrecoSite(b), padrao = Math.round(capComissaoPadrao(b, valor));
+  cm.placeholder = padrao || '';
+  if (el) el.textContent = cm.value.trim() ? '' : (padrao ? 'automática: ' + capFmtR(padrao) : (b.origem === 'sense' ? 'defina o % da Sense na Análise' : ''));
+}
+async function capBuscaCEPVenda(el) {
+  var cep = el.value.replace(/\D/g, ''); if (cep.length !== 8) return;
+  try {
+    var d = await (await fetch('https://viacep.com.br/ws/' + cep + '/json/')).json(); if (d.erro) return;
+    var s = function(id, v){ var e = document.getElementById('cap-vd-' + id); if (e && v && !e.value.trim()) e.value = v; };
+    s('end', [d.logradouro, d.bairro].filter(Boolean).join(', ')); s('cidade', d.localidade); s('estado', d.uf);
+  } catch (e) {}
+}
+function capAbrirVenda() {
+  capVendaAberta = true; capRevisaoAberta = false; drawCap();
+  var el = document.getElementById('cap-venda');
+  if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  var n = document.getElementById('cap-vd-nome'); if (n) n.focus({ preventScroll: true });
+  capVendaPrevia();
+}
+function drawCapComprador(b) {
+  var c = capComprador(b);
+  var botao = '<button class="btn btn-sm btn-primary" onclick="capAbrirVenda()">' + (c ? '✏️ Editar venda' : '➕ Informar comprador e venda') + '</button>';
+  var data = b.vendido_em ? new Date(b.vendido_em).toLocaleDateString('pt-BR') : '—';
+  var com = capReceitaVenda(b);
+  var venda = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px">' +
+    capInfo('Valor de venda', capValorVenda(b) ? capFmtR(capValorVenda(b)) : '—', 'font-size:18px;font-weight:600;color:var(--green)') +
+    capInfo('Comissão Nuflow' + (c && c.comissao != null ? '' : ' (automática)'), com ? capFmtR(com) : '—', 'color:var(--teal)') +
+    capInfo('Data da venda', data) +
+    (c && c.sinal ? capInfo('Sinal', capFmtR(c.sinal)) : '') +
+    (c && c.pagamento ? capInfo('Forma de pagamento', capEsc(c.pagamento)) : '') +
+    (c && c.canal ? capInfo('Canal de venda', capEsc(c.canal)) : '') + '</div>';
+  if (!c) return capCard('Venda e comprador', venda + '<div style="font-size:13px;color:var(--amber);margin-top:12px">⚠️ Venda registrada sem os dados do comprador.</div>', botao);
+  var temPessoa = c.nome || c.cpf || c.tel || c.email;
+  return capCard('Venda e comprador', venda +
+    '<div style="border-top:1px solid var(--border);margin:14px 0"></div>' +
+    (temPessoa ? '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px">' +
+    capInfo('Comprador', capEsc(c.nome) || '—') + capInfo('CPF / CNPJ', capEsc(c.cpf) || '—') + (c.rg ? capInfo('RG', capEsc(c.rg)) : '') +
+    capInfo('WhatsApp', capEsc(c.tel) || '—') + capInfo('E-mail', capEsc(c.email) || '—') +
+    capInfo('Endereço', [capEsc(c.end), c.cidade ? capEsc(c.cidade) + (c.estado ? ' - ' + capEsc(c.estado) : '') : '', capEsc(c.cep)].filter(Boolean).join(' · ') || '—') + '</div>'
+    : '<div style="font-size:13px;color:var(--amber)">⚠️ Comprador não informado.</div>') +
+    (c.obs ? '<div style="margin-top:12px">' + capInfo('Observações', '<span style="white-space:pre-wrap;font-weight:400">' + capEsc(c.obs) + '</span>') + '</div>' : ''), botao);
+}
+var CAP_PGTOS = ['PIX', 'Transferência bancária', 'Dinheiro', 'Cartão', 'Outro'];
+var CAP_CANAIS = ['Site Nuflow', 'Instagram @_nuflow_', 'Instagram @nuflow_bikes', 'Indicação', 'WhatsApp', 'Outro'];
+function drawCapVenda(b) {
+  var c = capComprador(b) || {}, bid = capEsc(b.id), jaVendida = b.status === 'vendido';
+  var campo = function(rotulo, id, valor, extra) {
+    return '<div class="fg"><label>' + rotulo + '</label><input type="text" id="cap-vd-' + id + '" value="' + capEsc(valor) + '" autocomplete="off" ' + (extra || '') + '></div>';
+  };
+  var lista = function(rotulo, id, opcoes, atual) {
+    return '<div class="fg"><label>' + rotulo + '</label><select id="cap-vd-' + id + '">' + (atual && opcoes.indexOf(atual) < 0 ? [atual].concat(opcoes) : opcoes).map(function(o){ return '<option' + (o === atual ? ' selected' : '') + '>' + capEsc(o) + '</option>'; }).join('') + '</select></div>';
+  };
+  var h = '<div id="cap-venda" style="background:var(--bg2);border:1px solid var(--purple);border-radius:var(--radius);padding:1.25rem;margin-bottom:1.25rem">';
+  h += '<div style="font-size:11px;color:var(--purple);text-transform:uppercase;letter-spacing:.08em;font-family:Inter,sans-serif;margin-bottom:.35rem">' + (jaVendida ? 'Editar informações da venda' : 'Registrar venda') + '</div>';
+  h += '<div style="font-size:12px;color:var(--text3);margin-bottom:1rem">' + (jaVendida ? 'Preencha o que tiver; dá para completar depois.' : 'A bike vira "Vendida" e sai do ar na loja. Dá para completar os dados depois.') + ' O comprador também entra na aba Clientes.</div>';
+  h += '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px">';
+  h += campo('Nome do comprador', 'nome', c.nome, 'placeholder="Nome completo"');
+  h += campo('CPF / CNPJ', 'cpf', c.cpf, 'placeholder="000.000.000-00" oninput="if(window.maskCPF&&this.value.replace(/\\D/g,\x27\x27).length<=11)maskCPF(this)"');
+  h += campo('RG', 'rg', c.rg);
+  h += campo('E-mail comprador', 'email', c.email, 'placeholder="email@email.com"');
+  h += campo('Telefone / WhatsApp', 'tel', c.tel, 'placeholder="(31) 9 9999-9999"');
+  h += campo('CEP', 'cep', c.cep, 'placeholder="00000-000" onblur="capBuscaCEPVenda(this)"');
+  h += campo('Endereço completo', 'end', c.end, 'placeholder="Rua, nº, bairro"');
+  h += campo('Cidade', 'cidade', c.cidade);
+  h += '<div class="fg"><label>Estado</label><select id="cap-vd-estado"><option value="">—</option>' + CAP_UFS.map(function(u){ return '<option' + (String(c.estado || '').toUpperCase() === u ? ' selected' : '') + '>' + u + '</option>'; }).join('') + '</select></div>';
+  h += '<div class="fg"><label>Data da venda</label><input type="date" id="cap-vd-data" value="' + capDataVenda(b) + '"></div>';
+  h += campo('Valor de venda (R$)', 'valor', c.valor_venda || '', 'inputmode="decimal" placeholder="' + (capPrecoSite(b) || '') + '" oninput="capVendaPrevia()"');
+  h += campo('Valor do sinal (R$)', 'sinal', c.sinal || '', 'inputmode="decimal" placeholder="0"');
+  h += lista('Forma de pagamento', 'pagamento', CAP_PGTOS, c.pagamento);
+  h += '<div class="fg"><label>Comissão Nuflow (R$) <span id="cap-vd-com-previa" style="color:var(--green);font-size:11px;font-family:Inter,sans-serif;text-transform:none;letter-spacing:0"></span></label><input type="text" id="cap-vd-comissao" inputmode="decimal" autocomplete="off" value="' + (c.comissao != null ? capEsc(c.comissao) : '') + '" oninput="capVendaPrevia()"></div>';
+  h += lista('Canal de venda', 'canal', CAP_CANAIS, c.canal);
+  h += '</div>';
+  h += '<div class="fg" style="margin-top:12px"><label>Observações da venda</label><textarea id="cap-vd-obs" rows="2">' + capEsc(c.obs) + '</textarea></div>';
+  h += '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:1rem">';
+  h += '<button class="btn btn-primary" id="cap-vd-btn" onclick="capSalvarVenda(\x27' + bid + '\x27)">' + (jaVendida ? '💾 Salvar alterações' : '💰 Confirmar venda') + '</button>';
+  h += '<button class="btn" onclick="capVendaAberta=false;drawCap()">Cancelar</button>';
+  h += '<span id="cap-vd-msg" style="font-size:13px;color:var(--red)"></span></div></div>';
+  return h;
+}
+async function capSalvarVenda(id) {
+  var b = capBike(id); if (!b) return;
+  var ler = function(k){ var el = document.getElementById('cap-vd-' + k); return el ? el.value.trim() : ''; };
+  var msg = document.getElementById('cap-vd-msg'), btn = document.getElementById('cap-vd-btn');
+  var c = { nome: ler('nome'), cpf: ler('cpf'), rg: ler('rg'), tel: ler('tel'), email: ler('email').toLowerCase(), cep: ler('cep'), end: ler('end'), cidade: ler('cidade'), estado: ler('estado'),
+    valor_venda: capNum(ler('valor')), sinal: capNum(ler('sinal')), comissao: capNum(ler('comissao')), pagamento: ler('pagamento'), canal: ler('canal'), obs: ler('obs') };
+  if (ler('valor') && !(c.valor_venda > 0)) { if (msg) msg.textContent = 'Valor de venda inválido.'; return; }
+  if (ler('comissao') && (c.comissao === null || c.comissao < 0)) { if (msg) msg.textContent = 'Comissão inválida.'; return; }
+  var data = ler('data') || capDataVenda(b);
+  var temComprador = !!(c.nome || c.cpf || c.tel || c.email);
+  var jaVendida = b.status === 'vendido';
+  if (!jaVendida && !temComprador && !confirm('Registrar a venda SEM os dados do comprador?\nVocê pode informar depois, abrindo a bike em "Vendidos".')) return;
+  var campos = { comprador: c }; // comprador + dados da venda (valor, comissão, sinal, pagamento, canal)
+  if (!jaVendida) campos.status = 'vendido';
+  // meio-dia local: evita a data "voltar um dia" por causa do fuso
+  if (!jaVendida || data !== capDataVenda(b)) campos.vendido_em = new Date(data + 'T12:00:00').toISOString();
+  var antes = capComprador(b) || {};
+  var chave = function(x){ return [x.cpf, x.email, x.tel, x.nome].map(function(v){ return String(v || '').trim().toLowerCase(); }).join('|'); };
+  var tinhaNaLoja = !!b.loja_produto_id;
+  if (btn) btn.disabled = true;
+  if (msg) { msg.style.color = 'var(--text2)'; msg.textContent = 'Salvando...'; }
+  try {
+    await capSalvar(id, campos);
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    var semColuna = /comprador/i.test(e.message || '') && /column|coluna|schema/i.test(e.message || '');
+    if (msg) { msg.style.color = 'var(--red)'; msg.textContent = semColuna ? 'Falta criar o campo do comprador no Supabase (rodar o arquivo sql/8_supabase_comprador.sql uma vez).' : 'Não foi possível salvar: ' + e.message; }
+    return;
+  }
+  // Cadastro de clientes (Firebase): só quando o comprador é novo ou mudou, para não repetir o histórico
+  if (temComprador && chave(c) !== chave(antes) && typeof salvarCliente === 'function') {
+    try {
+      await salvarCliente('comprador', { nome: c.nome, cpf: c.cpf, tel: c.tel, email: c.email, cidade: c.cidade, estado: c.estado,
+        rg: c.rg, cep: c.cep, end: c.end,
+        marca: b.marca || '', modelo: [b.modelo, b.ano].filter(Boolean).join(' '), valorVenda: c.valor_venda || capPrecoSite(b), dataVenda: data, bikeId: 'cap-' + b.id });
+    } catch (e) { console.warn('[capSalvarVenda] cliente não gravado:', e); }
+  }
+  capVendaAberta = false; capDetalhe = id;
+  capAtualizarContadores();
+  drawCap();
+  if (!jaVendida && tinhaNaLoja) await capDesativarLoja(id, true);
+}
+
+
+function capFecharDetalhe() { capDetalhe = null; capEditando = false; capRevisaoAberta = false; capVendaAberta = false; drawCap(); }
 
 async function capMudarStatus(id, status) {
   var b = capBike(id);
@@ -7492,7 +7646,7 @@ var CAP_CAMPOS_EDIT = [
 function capAbrirEdicao(id) {
   var b = capBike(id); if (!b) return;
   capEditFotos = capFotos(b).slice();
-  capEditando = true; capRevisaoAberta = false; capDetalhe = id;
+  capEditando = true; capRevisaoAberta = false; capVendaAberta = false; capDetalhe = id;
   drawCap();
   window.scrollTo(0, 0);
 }
@@ -7929,10 +8083,11 @@ function capInicioPeriodo(p) {
 }
 function capNoPeriodo(d, ini) { return d && new Date(d) >= ini; }
 function capReceitaVenda(b) {
-  var p = capPrecoSite(b); if (!p) return 0;
-  if (b.origem === 'sense') return capSensePct != null ? p * capSensePct / 100 : 0;
-  return capCalcCom(p);
+  var c = capComprador(b);
+  if (c && c.comissao != null && c.comissao !== '' && isFinite(Number(c.comissao))) return Number(c.comissao); // comissão informada na venda
+  return capComissaoPadrao(b, capValorVenda(b));
 }
+window.capValorVendaPub = capValorVenda;
 window.capReceitaVendaPub = capReceitaVenda;
 function capNomeMarca(m) { m = String(m || '').trim(); if (!m) return 'Sem marca'; return m.charAt(0).toUpperCase() + m.slice(1).toLowerCase(); }
 function capFaixaPreco(p) {
@@ -7995,7 +8150,7 @@ function drawCapAnalise(root) {
   var decididasP = recebidasP.filter(function(b){ return ['aprovado', 'vendido', 'reprovado'].indexOf(b.status) >= 0; });
   var aprovadasP = recebidasP.filter(function(b){ return b.status === 'aprovado' || b.status === 'vendido'; });
   var taxaAprov = decididasP.length ? Math.round(aprovadasP.length / decididasP.length * 100) : null;
-  var faturamentoP = vendidasP.reduce(function(s, b){ return s + capPrecoSite(b); }, 0);
+  var faturamentoP = vendidasP.reduce(function(s, b){ return s + capValorVenda(b); }, 0);
   var receitaP = vendidasP.reduce(function(s, b){ return s + capReceitaVenda(b); }, 0);
   var ticket = vendidasP.length ? faturamentoP / vendidasP.length : 0;
   // Tempo até vender: só bikes com datas reais de aprovação e venda
