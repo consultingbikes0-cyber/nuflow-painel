@@ -7442,7 +7442,7 @@ function drawCapVenda(b) {
   };
   var h = '<div id="cap-venda" style="background:var(--bg2);border:1px solid var(--purple);border-radius:var(--radius);padding:1.25rem;margin-bottom:1.25rem">';
   h += '<div style="font-size:11px;color:var(--purple);text-transform:uppercase;letter-spacing:.08em;font-family:Inter,sans-serif;margin-bottom:.35rem">' + (jaVendida ? 'Editar informações da venda' : 'Registrar venda') + '</div>';
-  h += '<div style="font-size:12px;color:var(--text3);margin-bottom:1rem">' + (jaVendida ? 'Venda anterior à integração: estes dados ficam só nesta aba e não geram novo repasse.' : 'A bike sai do ar na loja, a venda entra na aba Vendidas e a comissão é repassada no Financeiro (imposto, caixa 22%, Henrique 39%, Nuflow 39%).') + ' O comprador também entra na aba Clientes.</div>';
+  h += '<div style="font-size:12px;color:var(--text3);margin-bottom:1rem">' + (jaVendida ? 'Venda anterior à integração: "Salvar alterações" guarda os dados só nesta aba, sem novo repasse. Se o repasse desta venda ainda NÃO foi feito, use "Salvar e lançar na aba Vendidas".' : 'A bike sai do ar na loja, a venda entra na aba Vendidas e a comissão é repassada no Financeiro (imposto, caixa 22%, Henrique 39%, Nuflow 39%).') + ' O comprador também entra na aba Clientes.</div>';
   h += '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px">';
   h += campo('Nome do comprador', 'nome', c.nome, 'placeholder="Nome completo"');
   h += campo('CPF / CNPJ', 'cpf', c.cpf, 'placeholder="000.000.000-00" oninput="if(window.maskCPF&&this.value.replace(/\\D/g,\x27\x27).length<=11)maskCPF(this)"');
@@ -7463,15 +7463,16 @@ function drawCapVenda(b) {
   h += '<div class="fg" style="margin-top:12px"><label>Observações da venda</label><textarea id="cap-vd-obs" rows="2">' + capEsc(c.obs) + '</textarea></div>';
   h += '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:1rem">';
   h += '<button class="btn btn-primary" id="cap-vd-btn" onclick="capSalvarVenda(\x27' + bid + '\x27)">' + (jaVendida ? '💾 Salvar alterações' : '💰 Confirmar venda') + '</button>';
+  if (jaVendida) h += '<button class="btn btn-teal" id="cap-vd-btn2" onclick="capSalvarVenda(\x27' + bid + '\x27,true)" title="Para venda que ainda não teve o repasse feito">💰 Salvar e lançar na aba Vendidas (com repasse)</button>';
   h += '<button class="btn" onclick="capVendaAberta=false;drawCap()">Cancelar</button>';
   h += '<span id="cap-vd-msg" style="font-size:13px;color:var(--red)"></span></div></div>';
   return h;
 }
-async function capSalvarVenda(id) {
+async function capSalvarVenda(id, lancar) {
   var b = capBike(id); if (!b) return;
   var ler = function(k){ var el = document.getElementById('cap-vd-' + k); return el ? el.value.trim() : ''; };
-  var msg = document.getElementById('cap-vd-msg'), btn = document.getElementById('cap-vd-btn');
-  var erro = function(t){ if (btn) btn.disabled = false; if (msg) { msg.style.color = 'var(--red)'; msg.textContent = t; } };
+  var msg = document.getElementById('cap-vd-msg'), btn = document.getElementById('cap-vd-btn'), btn2 = document.getElementById('cap-vd-btn2');
+  var erro = function(t){ if (btn) btn.disabled = false; if (btn2) btn2.disabled = false; if (msg) { msg.style.color = 'var(--red)'; msg.textContent = t; } };
   var c = { nome: ler('nome'), cpf: ler('cpf'), rg: ler('rg'), tel: ler('tel'), email: ler('email').toLowerCase(), cep: ler('cep'), end: ler('end'), cidade: ler('cidade'), estado: ler('estado'),
     valor_venda: capNum(ler('valor')), sinal: capNum(ler('sinal')), comissao: capNum(ler('comissao')), pagamento: ler('pagamento'), canal: ler('canal'), obs: ler('obs') };
   if (ler('valor') && !(c.valor_venda > 0)) return erro('Valor de venda inválido.');
@@ -7481,7 +7482,9 @@ async function capSalvarVenda(id) {
   var jaVendida = b.status === 'vendido';
   var valor = c.valor_venda || capPrecoSite(b);
   var comissao = c.comissao != null ? c.comissao : Math.round(capComissaoPadrao(b, valor) * 100) / 100;
-  if (!jaVendida) {
+  lancar = !!lancar && jaVendida && !capVendaBH(b);
+  if (lancar && !confirm('Lançar esta venda na aba Vendidas e repassar a comissão no Financeiro?\n\nValor de venda: ' + capFmtR(valor) + '\nComissão: ' + capFmtR(comissao) + '\nData: ' + new Date(data + 'T12:00:00').toLocaleDateString('pt-BR') + '\n\nUse só se o repasse desta venda ainda não foi feito.')) return;
+  if (!jaVendida || lancar) {
     if (!valor) return erro('Informe o valor de venda.');
     if (!temComprador && !confirm('Registrar a venda SEM os dados do comprador?')) return;
     if (!comissao && !confirm('Esta venda está SEM comissão' + (b.origem === 'sense' && capSensePct == null ? ' (o % da Sense não está definido na Análise)' : '') + '.\nNenhum repasse será lançado no Financeiro. Registrar assim mesmo?')) return;
@@ -7490,7 +7493,7 @@ async function capSalvarVenda(id) {
   var antes = capComprador(b) || {};
   var chave = function(x){ return [x.cpf, x.email, x.tel, x.nome].map(function(v){ return String(v || '').trim().toLowerCase(); }).join('|'); };
   var tinhaNaLoja = !!b.loja_produto_id;
-  if (btn) btn.disabled = true;
+  if (btn) btn.disabled = true; if (btn2) btn2.disabled = true;
   if (msg) { msg.style.color = 'var(--text2)'; msg.textContent = 'Salvando...'; }
 
   if (jaVendida) {
@@ -7498,7 +7501,16 @@ async function capSalvarVenda(id) {
     var campos = { comprador: c };
     if (data !== capDataVenda(b)) campos.vendido_em = new Date(data + 'T12:00:00').toISOString();
     try { await capSalvar(id, campos); }
-    catch (e) { return erro(semColuna(e) ? 'Falta criar o campo do comprador no Supabase (rodar o arquivo sql/8_supabase_comprador.sql uma vez).' : 'Não foi possível salvar: ' + e.message); }
+    catch (e) {
+      if (!(lancar && semColuna(e))) return erro(semColuna(e) ? 'Falta criar o campo do comprador no Supabase (rodar o arquivo sql/8_supabase_comprador.sql uma vez).' : 'Não foi possível salvar: ' + e.message);
+      if (campos.vendido_em) { try { await capSalvar(id, { vendido_em: campos.vendido_em }); } catch (e2) {} } // sem o campo, os dados ficam só na aba Vendidas
+    }
+    if (lancar) {
+      try {
+        if (!window.capRegistrarVendaBH) throw new Error('painel ainda carregando, tente de novo');
+        await window.capRegistrarVendaBH(b, c, data, valor, comissao);
+      } catch (e) { return erro('A venda NÃO foi lançada na aba Vendidas: ' + e.message); }
+    }
   } else {
     // Venda nova: 1) marca como vendida aqui; 2) registra na aba Vendidas com os repasses no Financeiro
     var anterior = { status: b.status, vendido_em: b.vendido_em || null };
